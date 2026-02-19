@@ -1,0 +1,114 @@
+import os
+from flask import Flask, render_template_string, request
+import requests
+import folium
+import polyline as poly
+
+app = Flask(__name__)
+
+API_KEY = os.getenv("GOOGLE_API_KEY")
+
+HTML = """
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Guia de Rotas - Caminhão</title>
+    <style>
+        body { background-color: #121212; color: #e0e0e0; font-family: Arial, sans-serif; margin: 20px; }
+        input, pre { background-color: #1e1e1e; color: #e0e0e0; border: 1px solid #333; padding: 5px; }
+        input[type=submit] { background-color: #333; cursor: pointer; }
+        input[type=submit]:hover { background-color: #555; }
+        #map { width: 100%; height: 600px; margin-top: 20px; border: 2px solid #333; }
+        h2, h3 { color: #90caf9; }
+    </style>
+</head>
+<body>
+    <h2>Guia de Rotas</h2>
+    <form method="post">
+        Origem: <input type="text" name="origem" size="50"><br><br>
+        Destino: <input type="text" name="destino" size="50"><br><br>
+        Veículo: <input type="text" name="veiculo" value="caminhão pequeno" size="50"><br><br>
+        <input type="submit" value="Calcular Rota">
+    </form>
+    {% if resultado %}
+        <h3>Resultado:</h3>
+        <pre>{{ resultado }}</pre>
+        <h3>Mapa da Rota:</h3>
+        <div id="map">{{ mapa|safe }}</div>
+    {% endif %}
+</body>
+</html>
+"""
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    resultado = None
+    mapa_html = None
+    if request.method == "POST":
+        origem = request.form["origem"]
+        destino = request.form["destino"]
+        veiculo = request.form["veiculo"].lower()
+
+        # Configurações de consumo por tipo de veículo
+        if "caminhão" in veiculo:
+            consumo_km_por_litro = 6
+            preco_combustivel = 6.0
+            depreciacao_por_km = 0.50
+        else:
+            consumo_km_por_litro = 12
+            preco_combustivel = 6.0
+            depreciacao_por_km = 0.30
+
+        url = "https://routes.googleapis.com/directions/v2:computeRoutes"
+        headers = {
+            "Content-Type": "application/json",
+            "X-Goog-Api-Key": API_KEY,
+            "X-Goog-FieldMask": "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline"
+        }
+        body = {
+            "origin": {"address": origem},
+            "destination": {"address": destino},
+            "travelMode": "DRIVE"
+        }
+
+        response = requests.post(url, headers=headers, json=body)
+
+        if response.status_code == 200:
+            data = response.json()
+            distancia_metros = data['routes'][0]['distanceMeters']
+            distancia_km = distancia_metros / 1000
+            duracao = data['routes'][0]['duration']
+
+            litros_consumidos = distancia_km / consumo_km_por_litro
+            custo_combustivel = litros_consumidos * preco_combustivel
+            custo_depreciacao = distancia_km * depreciacao_por_km
+            custo_pedagio = 30.0  # valor fixo de exemplo
+            custo_total = custo_combustivel + custo_depreciacao + custo_pedagio
+
+            resultado = (
+                f"Distância: {distancia_km:.2f} km\\n"
+                f"Duração estimada: {duracao}\\n"
+                f"Consumo estimado: {litros_consumidos:.2f} L\\n"
+                f"Custo combustível: R$ {custo_combustivel:.2f}\\n"
+                f"Custo depreciação: R$ {custo_depreciacao:.2f}\\n"
+                f"Custo pedágio: R$ {custo_pedagio:.2f}\\n"
+                f"Custo total estimado: R$ {custo_total:.2f}"
+            )
+
+            # Criar mapa com tema escuro
+            polyline = data['routes'][0]['polyline']['encodedPolyline']
+            coords = poly.decode(polyline)
+
+            mapa = folium.Map(location=coords[0], zoom_start=10, tiles="CartoDB dark_matter", width="100%", height="600")
+            folium.PolyLine(coords, color="cyan", weight=5).add_to(mapa)
+            folium.Marker(coords[0], tooltip="Origem", icon=folium.Icon(color="green")).add_to(mapa)
+            folium.Marker(coords[-1], tooltip="Destino", icon=folium.Icon(color="red")).add_to(mapa)
+
+            mapa_html = mapa._repr_html_()
+        else:
+            resultado = f"Erro na API: {response.text}"
+
+    return render_template_string(HTML, resultado=resultado, mapa=mapa_html)
+
+if __name__ == "__main__":
+    app.run()
